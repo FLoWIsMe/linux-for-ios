@@ -18,6 +18,7 @@ final class AppModel {
 
     @ObservationIgnored private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private lazy var hostCommands = TernHostCommands(model: self)
+    @ObservationIgnored private var lastBell: TimeInterval = 0
 
     enum Sheet: String, Identifiable {
         case settings, hosts, keys, help
@@ -113,6 +114,11 @@ final class AppModel {
     }
 
     func ringBell() {
+        // A remote shell rings for every backspace at the start of its line, and a held delete key
+        // sends dozens a second.
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastBell > 0.3 else { return }
+        lastBell = now
         switch settings.bell {
         case .none: return
         case .haptic:

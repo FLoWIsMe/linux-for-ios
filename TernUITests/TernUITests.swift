@@ -138,6 +138,87 @@ final class TernUITests: XCTestCase {
         waitForText("back-home", timeout: 10)
     }
 
+    /// The ssh command line for the throwaway server from scripts/test-sshd.sh. Nothing is
+    /// remembered between runs, so ssh asks about the host every time. Skips when the server is not
+    /// running; its folder exists only while it is.
+    private func testServerCommand() throws -> String {
+        let key = "/tmp/tern-test-sshd/client_key"
+        guard FileManager.default.isReadableFile(atPath: key),
+              let home = ProcessInfo.processInfo.environment["SIMULATOR_HOST_HOME"] else {
+            throw XCTSkip("Start scripts/test-sshd.sh on the Mac to run the ssh prompt tests")
+        }
+        // An sshd that does not run as root only logs in the user who started it.
+        let user = (home as NSString).lastPathComponent
+        return "ssh -p 2222 -i \(key) -o UserKnownHostsFile=/dev/null \(user)@127.0.0.1"
+    }
+
+    /// Gives the terminal the keyboard and waits until the tap has run its course: a tap also accepts
+    /// the grey suggestion, and it is only recognized once a double tap has been ruled out, by which
+    /// time a test that types right away has a suggestion on screen.
+    private func focusTerminal() {
+        terminal().tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+    }
+
+    /// Ctrl-C typed the way people do: latch control on the keyboard bar, press C.
+    private func pressControlC() throws {
+        let control = app.buttons["Control"]
+        guard control.waitForExistence(timeout: 5) else {
+            throw XCTSkip("Software keyboard did not appear (hardware keyboard connected?)")
+        }
+        control.tap()
+        app.typeText("c")
+    }
+
+    /// Ctrl-C at ssh's question about an unknown host leaves ssh, and leaves nothing behind: the next
+    /// command that reads the keyboard gets it, and can be interrupted in turn.
+    func testCtrlCLeavesSSHPrompt() throws {
+        let ssh = try testServerCommand()
+        focusTerminal()
+        app.typeText("\(ssh)\n")
+        waitForText("Are you sure you want to")
+        try pressControlC()
+        app.typeText("echo left-$((40+2))\n")
+        waitForText("left-42")
+
+        app.typeText("cat\n")
+        app.typeText("into-cat\n")
+        waitForText("into-cat\ninto-cat")
+        try pressControlC()
+        app.typeText("echo stopped-$((40+3))\n")
+        waitForText("stopped-43")
+        screenshot("14-ssh-prompt-interrupted")
+    }
+
+    /// The whole way in: answer the question about the host, type the key's passphrase, use the
+    /// session, and come back. Ctrl-C inside the session belongs to the remote side.
+    func testSSHPromptsTakeTyping() throws {
+        let ssh = try testServerCommand()
+        focusTerminal()
+        app.typeText("\(ssh)\n")
+        waitForText("Are you sure you want to")
+        // The delete key works here too, on the answer and on the screen.
+        app.typeText("yess")
+        XCTAssertTrue(waitForLastLine { $0.hasSuffix("? yess") }, lastLine())
+        app.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertTrue(waitForLastLine { $0.hasSuffix("? yes") }, lastLine())
+        app.typeText("\n")
+        waitForText("Permanently added")
+        waitForText("Enter passphrase")
+        app.typeText("tern-test\n")
+        waitForText("remote-ready")
+        screenshot("15-ssh-prompt-answered")
+
+        app.typeText("over there\n")
+        waitForText("remote-heard:over there")
+        try pressControlC()
+        waitForText("remote-caught-ctrl-c")
+        app.typeText("bye\n")
+        waitForText("remote-done")
+        app.typeText("echo back-$((40+4))\n")
+        waitForText("back-44")
+    }
+
     /// The keyboard bar is an input accessory view: it only exists while the software keyboard is up.
     /// The Simulator must not have "Connect Hardware Keyboard" enabled for this test.
     func testKeyboardBarTypesControlSequences() throws {
@@ -205,6 +286,27 @@ final class TernUITests: XCTestCase {
 
         app.typeText("echo delete-held-ok\n")
         waitForText("delete-held-ok")
+    }
+
+    /// A long press goes from characters to words in a command as well, also on a line the keyboard
+    /// did not type, which it knows nothing about. By characters alone, five seconds take 46.
+    func testHoldingDeleteSpeedsUpInACommand() throws {
+        focusTerminal()
+        let deleteKey = app.keys["delete"]
+        guard deleteKey.waitForExistence(timeout: 5) else {
+            throw XCTSkip("Software keyboard did not appear (hardware keyboard connected?)")
+        }
+        app.typeText("for n in 1 2 3 4 5 6 7 8 9 10; do printf 'alpha beta gamma delta '; done > held.txt; vim held.txt; echo left-$((3+5))\n")
+        waitForText("All")
+        app.typeText("A")
+        waitForText("INSERT")
+        deleteKey.press(forDuration: 5)
+        app.buttons["Escape"].tap()
+        app.typeText(":wq\n")
+        // Vim keeps what is typed before it is gone.
+        waitForText("left-8")
+        app.typeText("test $(wc -c < held.txt) -lt 170 && echo fast-$((4+5)); rm held.txt\n")
+        waitForText("fast-9")
     }
 
     /// One Tab on a folder fills in the slash and lists what is inside it.

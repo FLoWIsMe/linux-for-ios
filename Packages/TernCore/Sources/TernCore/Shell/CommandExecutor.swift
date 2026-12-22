@@ -71,8 +71,12 @@ public enum CommandInputRouting: Equatable, Sendable {
     case cooked
     /// Every byte goes straight to the command's stdin (vim, less, ssh sessions).
     case raw
-    /// Every byte goes to a separate descriptor (ios_system's tty pipe, used for password prompts).
+    /// Every byte goes to a separate descriptor (ios_system's tty pipe, which pagers read keys from).
     case rawToDescriptor(Int32)
+    /// The command has stopped to ask something on the terminal itself (ssh: is this host right, the
+    /// password) and reads the answer from this descriptor, byte by byte. Unlike a pager it gives up
+    /// on Ctrl-C, and the script it belongs to is expected to give up with it.
+    case question(Int32)
 }
 
 public extension CommandExecutor {

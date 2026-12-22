@@ -17,6 +17,18 @@ final class ContractsTests: XCTestCase {
         XCTAssertEqual(String(decoding: bytes, as: UTF8.self), "hello")
     }
 
+    func testMakeBlockingUndoesWhatACommandLeftBehind() throws {
+        let pipe = try XCTUnwrap(FileDescriptorIO.makePipe())
+        defer { FileDescriptorIO.closeQuietly(pipe.read); FileDescriptorIO.closeQuietly(pipe.write) }
+        // Set through a copy, the way ssh does it to the terminal it was given.
+        let copy = dup(pipe.write)
+        XCTAssertEqual(fcntl(copy, F_SETFL, fcntl(copy, F_GETFL) | O_NONBLOCK), 0)
+        FileDescriptorIO.closeQuietly(copy)
+        XCTAssertNotEqual(fcntl(pipe.write, F_GETFL) & O_NONBLOCK, 0)
+        FileDescriptorIO.makeBlocking(pipe.write)
+        XCTAssertEqual(fcntl(pipe.write, F_GETFL) & O_NONBLOCK, 0)
+    }
+
     func testSnapshotMergesCommandNamesWithoutDuplicates() {
         let snapshot = ShellSnapshot(
             workingDirectory: "/tmp",

@@ -9,24 +9,29 @@ import TernCore
 /// of what the keyboard itself typed on the current line. After a tab completion, a history recall
 /// or a paste that shadow is empty, so the key did nothing at all, and holding it never got going.
 /// This view keeps the document in step with the line being edited at the prompt (without sending
-/// anything to the shell), keeps it non empty while a command owns the screen so every press still
-/// reaches the command, and times the keyboard's auto-repeat so a long press speeds up from
-/// characters to words at the prompt, the way every other text field on the system behaves.
+/// anything to the shell), and full of words while a command owns the screen, so every press still
+/// reaches the command and a long press speeds up from characters to words, the way it does in every
+/// other text field on the system. The keyboard does the speeding up by itself when the document has
+/// words to take. When it only repeats the key, `DeleteKeyAccelerator` does it instead.
 final class TernTerminalView: TerminalView {
     /// The line being edited at the prompt, or nil while a command or a read owns the input.
     var editorLine: (() -> String?)?
     /// Deletes the word before the cursor and returns true, or returns false when there is no line
-    /// editor to do it (a command is running), in which case a plain backspace is sent instead.
+    /// editor to do it (a command is running), in which case the command gets a run of backspaces.
     var deleteWordBackward: (() -> Bool)?
 
     private var accelerator = DeleteKeyAccelerator()
     private var isSyncingDocument = false
     private var syncScheduled = false
 
-    /// Room kept in the document while a command runs: each press deletes one of these and sends
-    /// the command a backspace. Topped up when it runs low.
-    private static let placeholderLength = 64
-    private static let placeholderMinimum = 16
+    /// Stands in for the command's line in the document while a command runs: each press takes some of
+    /// it and sends the command as many backspaces. It has to be words. Given spaces, the keyboard
+    /// still takes them one at a time once it has switched to words, at the slower pace it keeps for
+    /// words, so a long press slowed down on any line the keyboard had not typed itself: a remote
+    /// shell's history, a file in vim.
+    private static let filler = String(repeating: "shell ", count: 100)
+    /// Topped up when less than this is left, which takes a press of ten seconds.
+    private static let fillerMinimum = 300
 
     override var hasText: Bool { true }
 
@@ -39,14 +44,32 @@ final class TernTerminalView: TerminalView {
         case .character:
             super.deleteBackward()
         case .word:
-            if keyboardOwnsRange || deleteWordBackward?() != true {
+            if keyboardOwnsRange {
                 super.deleteBackward()
+            } else if deleteWordBackward?() != true {
+                // No line editor to ask: ssh, vim or a question owns the line. Only backspaces mean
+                // the same to all of them.
+                for _ in 0..<lastWordLength { super.deleteBackward() }
             }
         case .pause:
             if keyboardOwnsRange {
                 super.deleteBackward()
             }
         }
+        scheduleDocumentSync()
+    }
+
+    /// The length of the last word in the document, with the spaces after it. While a command runs that
+    /// is what was typed at it, or a word of the filler when nobody knows what is on its line.
+    private var lastWordLength: Int {
+        guard let whole = textRange(from: beginningOfDocument, to: endOfDocument), let document = text(in: whole) else { return 1 }
+        let spaces = document.reversed().prefix { $0 == " " }.count
+        return max(1, spaces + document.dropLast(spaces).reversed().prefix { $0 != " " }.count)
+    }
+
+    /// Enter empties the document, and a command that keeps running reports no change of mode or line.
+    override func insertText(_ text: String) {
+        super.insertText(text)
         scheduleDocumentSync()
     }
 
@@ -70,7 +93,7 @@ final class TernTerminalView: TerminalView {
         }
     }
 
-    /// Makes the document match the prompt line, or holds placeholder room while a command runs.
+    /// Makes the document match the prompt line, or tops up the filler while a command runs.
     private func syncInputDocument() {
         guard !isSyncingDocument, markedTextRange == nil,
               let whole = textRange(from: beginningOfDocument, to: endOfDocument) else { return }
@@ -80,9 +103,9 @@ final class TernTerminalView: TerminalView {
             desired = line
         } else {
             // Whatever was typed since the last top up stays at the end, where the keyboard deletes first.
-            let typed = current.drop { $0 == " " }
-            if current.count - typed.count >= Self.placeholderMinimum { return }
-            desired = String(repeating: " ", count: Self.placeholderLength) + typed
+            let filler = current.commonPrefix(with: Self.filler).count
+            if filler >= Self.fillerMinimum { return }
+            desired = Self.filler + current.dropFirst(filler)
         }
         guard desired != current else { return }
         // SwiftTerm mirrors every document edit to the terminal as backspaces and text. Nothing may

@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 
 /// Terminal dimensions in character cells.
 public struct TerminalSize: Equatable, Sendable {
@@ -74,6 +79,20 @@ public enum FileDescriptorIO {
             result.append(contentsOf: buffer[0..<count])
         }
         return result
+    }
+
+    /// Whether something written to the pipe behind `readEnd` is still waiting to be read.
+    public static func hasUnreadBytes(_ readEnd: Int32) -> Bool {
+        var descriptor = pollfd(fd: readEnd, events: Int16(POLLIN), revents: 0)
+        return poll(&descriptor, 1, 0) > 0 && descriptor.revents & Int16(POLLIN) != 0
+    }
+
+    /// Undoes O_NONBLOCK. The flag belongs to what a descriptor refers to, not to the descriptor, so a
+    /// command that sets it on its own copy of the terminal sets it for everyone after it.
+    public static func makeBlocking(_ fd: Int32) {
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, flags & O_NONBLOCK != 0 else { return }
+        _ = fcntl(fd, F_SETFL, flags & ~O_NONBLOCK)
     }
 
     /// Creates a pipe. Returns (readEnd, writeEnd) with close-on-exec set.

@@ -346,7 +346,11 @@ final class TerminalOutputBridge: TerminalOutputSink {
     init(view: TerminalView) { self.view = view }
 
     func terminalWrite(_ bytes: [UInt8]) {
-        view.feed(byteArray: bytes[...])
+        // Terminals ignore DEL in what they are given to show. SwiftTerm shows a blank cell, and that
+        // blank is all that went when ssh, at its questions, echoed the key itself before stepping
+        // back and erasing: the delete key worked, but nothing on the screen changed.
+        let shown = bytes.contains(0x7f) ? bytes.filter { $0 != 0x7f } : bytes
+        view.feed(byteArray: shown[...])
         guard mirrorsScreenForTests else { return }
         DispatchQueue.main.async { [self] in
             guard !mirrorScheduled else { return }
