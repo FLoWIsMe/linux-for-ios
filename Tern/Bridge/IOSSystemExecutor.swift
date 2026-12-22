@@ -312,6 +312,10 @@ final class IOSSystemExecutor: CommandExecutor {
             status = ios_getCommandStatus()
         }
 
+        // ssh switches the terminal to non-blocking and leaves it that way. Whatever the next command
+        // prints faster than the screen can take would be lost.
+        FileDescriptorIO.makeBlocking(command.stdout)
+        FileDescriptorIO.makeBlocking(command.stderr)
         fflush(output)
         fflush(error)
         tern_clear_thread_streams()

@@ -87,6 +87,14 @@ public enum FileDescriptorIO {
         return poll(&descriptor, 1, 0) > 0 && descriptor.revents & Int16(POLLIN) != 0
     }
 
+    /// Undoes O_NONBLOCK. The flag belongs to what a descriptor refers to, not to the descriptor, so a
+    /// command that sets it on its own copy of the terminal sets it for everyone after it.
+    public static func makeBlocking(_ fd: Int32) {
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, flags & O_NONBLOCK != 0 else { return }
+        _ = fcntl(fd, F_SETFL, flags & ~O_NONBLOCK)
+    }
+
     /// Creates a pipe. Returns (readEnd, writeEnd) with close-on-exec set.
     public static func makePipe() -> (read: Int32, write: Int32)? {
         var fds: [Int32] = [0, 0]
