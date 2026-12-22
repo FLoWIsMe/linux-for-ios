@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 
 /// Terminal dimensions in character cells.
 public struct TerminalSize: Equatable, Sendable {
@@ -74,6 +79,12 @@ public enum FileDescriptorIO {
             result.append(contentsOf: buffer[0..<count])
         }
         return result
+    }
+
+    /// Whether something written to the pipe behind `readEnd` is still waiting to be read.
+    public static func hasUnreadBytes(_ readEnd: Int32) -> Bool {
+        var descriptor = pollfd(fd: readEnd, events: Int16(POLLIN), revents: 0)
+        return poll(&descriptor, 1, 0) > 0 && descriptor.revents & Int16(POLLIN) != 0
     }
 
     /// Creates a pipe. Returns (readEnd, writeEnd) with close-on-exec set.

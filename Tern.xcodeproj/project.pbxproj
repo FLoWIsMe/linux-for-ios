@@ -47,6 +47,7 @@
 		BE4C085AB9973D418DCAC78C /* IOSSystemExecutor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 643980EA6F8D40DE7BA36720 /* IOSSystemExecutor.swift */; };
 		CB728E73A56E7B6471BC761D /* HostsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D86249314B11C310C44DC52 /* HostsView.swift */; };
 		DD092779D24A161B9AE6294B /* ClaudeAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CCB473BEFB6FF8B63CC1921 /* ClaudeAgent.swift */; };
+		E098757BCA38DA3531A1E7F1 /* IOSSystemExecutorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B082A96DA8575F1B7AF09988 /* IOSSystemExecutorTests.swift */; };
 		EAE0C3D70148F6970440AAC2 /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9F9217ED4701123753F704B0 /* ios_system.xcframework */; };
 		FA4AA5B7ABD6E323E0B87060 /* SSHConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 012024CB1346BE4D358B07AC /* SSHConfig.swift */; };
 		FC90CA71474E21BB6852F0FB /* MountStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFFFD0A809521BF71F48BC53 /* MountStore.swift */; };
@@ -129,6 +130,7 @@
 		AB17A0E3432EAE140A71F75B /* Shared.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Shared.xcconfig; sourceTree = "<group>"; };
 		ADE32F0563FA994FFDD74120 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		AEFF5F50354E775B3B159D97 /* HelpText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelpText.swift; sourceTree = "<group>"; };
+		B082A96DA8575F1B7AF09988 /* IOSSystemExecutorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSSystemExecutorTests.swift; sourceTree = "<group>"; };
 		B28E7889A781E16CA408937C /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		BB55CF67B3D33C107AFCE430 /* URLCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = URLCommands.swift; sourceTree = "<group>"; };
 		BFFFD0A809521BF71F48BC53 /* MountStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MountStore.swift; sourceTree = "<group>"; };
@@ -189,6 +191,7 @@
 		0C41ECCE289670F2942C4079 /* TernTests */ = {
 			isa = PBXGroup;
 			children = (
+				B082A96DA8575F1B7AF09988 /* IOSSystemExecutorTests.swift */,
 				DCF9390C092415638506FA78 /* SettingsStoreTests.swift */,
 				3A78CCE8E8F0A321AC60780B /* SSHConfigTests.swift */,
 			);
@@ -593,6 +596,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E098757BCA38DA3531A1E7F1 /* IOSSystemExecutorTests.swift in Sources */,
 				8ED22E0852677F0A7F75752A /* SSHConfigTests.swift in Sources */,
 				4B84BC1FE3BBC341CBFE8817 /* SettingsStoreTests.swift in Sources */,
 			);

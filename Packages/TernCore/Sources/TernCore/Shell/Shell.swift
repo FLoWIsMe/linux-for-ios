@@ -404,6 +404,16 @@ public final class Shell {
         executor.interruptRunningCommand()
     }
 
+    /// Like `interrupt`, but lets the running external command end on its own and stops the program
+    /// right after it. For a command that has been told to leave in its own way and is about to.
+    /// Safe from any thread.
+    public func interruptAfterCommand() {
+        stateLock.lock()
+        interrupted = true
+        stateLock.unlock()
+        jobs.cancelAll()
+    }
+
     /// A consistent copy of the state needed by completion, highlighting and the prompt. Safe from any thread.
     public func snapshot() -> ShellSnapshot {
         stateLock.lock(); defer { stateLock.unlock() }

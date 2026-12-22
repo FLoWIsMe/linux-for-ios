@@ -76,8 +76,17 @@ contain escape sequences.
   forwards bytes in order to the `TerminalOutputSink` (the app feeds them to SwiftTerm),
 * the keyboard router. In `prompt` mode bytes go to the line editor. While an external command
   runs, `CommandExecutor.inputRouting()` decides: `cooked` (local line editing, the finished line
-  goes to the command's stdin pipe), `raw` (every byte goes to stdin, used by vim, less, ssh) or
-  `rawToDescriptor` (ios_system's tty pipe, used by password prompts).
+  goes to the command's stdin pipe), `raw` (every byte goes to stdin, used by vim and ssh
+  sessions), `rawToDescriptor` (every byte goes to ios_system's tty pipe, which less and more read
+  keys from) or `question` (the same pipe, while a command asks something on the terminal itself:
+  ssh's yes or no, a password). The last two win over a command's own raw mode, because ssh turns
+  that on as it starts and asks its questions afterwards. `QuestionInput` reduces the keys to what
+  an answer is made of, since ssh reads it byte by byte and takes an arrow key for text.
+
+In raw mode and at a question Ctrl-C is a key, and what it does is up to the command. A command that
+is not reading the keyboard (ssh while it connects, scp) would never see it, so a Ctrl-C that is
+still unread after 0.3 seconds becomes an interrupt, unless the command has read keys before. Leaving
+a question with Ctrl-C also ends the rest of the line or script that asked it.
 
 Interactive commands are detected by ios_system itself, which calls back into the app through
 `startInteractive` / `stopInteractive` (C symbols exported from the app with `@_cdecl`). The app
@@ -96,6 +105,11 @@ forwards them to `ShellSession.setRawInput`.
   command reading the terminal is `dup2`ed onto. One tty pipe per session carries keystrokes to
   password prompts and pagers. The whole arrangement exists because pipeline stages start at the
   same time and ios_system keeps that state per session, not per command.
+* Commands are threads that share the app's signal handlers, and Ctrl-C has to respect that. A
+  command that installed a SIGINT handler gets the signal on its own thread; every other one, and any
+  that is still there for a second Ctrl-C, is cancelled with `pthread_cancel`. `ios_kill` calls the
+  handler on the thread that asks instead, and scp's handler ends in `exit`, which took the whole app
+  down when that was the main thread.
 * On resize the executor updates `LINES` and `COLUMNS` both in the process environment and in the
   running command's own copy (`ios_setenv`), then lets `ios_setWindowSize` send `SIGWINCH`; the
   iOS ports read the variables instead of `TIOCGWINSZ`.

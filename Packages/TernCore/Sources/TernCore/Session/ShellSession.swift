@@ -185,6 +185,7 @@ public final class ShellSession: ShellHost {
     // Main thread only.
     private var editorActive = false
     private var cooked = CookedLineBuffer()
+    private var question = QuestionInput()
     private var typeahead: [UInt8] = []
     private var pendingKeys: [Key] = []
     private var pendingSubmits: [String] = []
@@ -205,6 +206,16 @@ public final class ShellSession: ShellHost {
         /// the keyboard goes back to the prompt only when the last one is done.
         var running: [[String]] = []
         var forcedRaw = false
+        /// Go up whenever a command starts with none running, and whenever one turns raw mode on, so
+        /// a check scheduled for later can tell whether what it was about is still there.
+        var commandTurn = 0
+        var rawTurn = 0
+        /// Whether the command has read anything typed at it since raw mode began.
+        var rawInputRead = false
+        var rawInputSent = false
+        /// Set by Ctrl-C: what was typed at the interrupted command and never read is dropped, as a
+        /// terminal does, instead of being kept for the next prompt.
+        var dropsUnreadInput = false
         var lineRequest: LineRequest? = nil
         /// Read descriptor to write descriptor for open terminal input pipes.
         var stdinSinks: [Int32: Int32] = [:]
@@ -631,13 +642,16 @@ public final class ShellSession: ShellHost {
         }
 
         if let command = current.runningCommand {
-            let routing: CommandInputRouting = current.forcedRaw ? .raw : executor.inputRouting()
-            switch routing {
+            switch inputRouting(current) {
             case .raw:
-                writeToCommandStdin(bytes)
+                sendRaw(bytes)
             case .rawToDescriptor(let fd):
                 var copy = bytes
                 FileDescriptorIO.writeAll(fd, &copy)
+            case .question(let fd):
+                var answer = question.feed(bytes)
+                FileDescriptorIO.writeAll(fd, &answer)
+                if answer.contains(0x03) { giveUpOnQuestion() }
             case .cooked:
                 if case .cooked = current.mode {} else {
                     updateMode(.cooked(command: command.first ?? ""))
@@ -645,8 +659,7 @@ public final class ShellSession: ShellHost {
                 let result = cooked.feed(bytes)
                 write(result.echo)
                 if result.interrupt {
-                    write("^C\r\n")
-                    shell.interrupt()
+                    interruptCommand()
                     return
                 }
                 for line in result.lines {
@@ -670,6 +683,91 @@ public final class ShellSession: ShellHost {
             return
         }
         typeahead.append(contentsOf: bytes)
+    }
+
+    /// Where keystrokes go while `current`'s command runs. The executor has the first word, even
+    /// about a command that turned raw mode on: ssh does that as it starts, and then asks whether the
+    /// host is right and what the password is on the terminal itself, not on the standard input that
+    /// raw mode feeds. Sent there, the answers would never arrive.
+    private func inputRouting(_ current: SessionState) -> CommandInputRouting {
+        let routing = executor.inputRouting()
+        switch routing {
+        case .question, .rawToDescriptor: return routing
+        case .raw, .cooked: return current.forcedRaw ? .raw : routing
+        }
+    }
+
+    /// How long a command in raw mode gets to pick up a Ctrl-C before it counts as not listening.
+    static let unreadInterruptDelay: TimeInterval = 0.3
+    /// How long a command gets to leave after a Ctrl-C at its question.
+    static let questionExitDelay: TimeInterval = 1
+
+    /// Keystrokes for a command in raw mode. Ctrl-C is one of them: vim and a remote shell have their
+    /// own use for it. But a command can be in raw mode and not read the keyboard: ssh while it is
+    /// still connecting, scp all along, anything whose input is a file or a pipe. A terminal would
+    /// send those a signal, so a Ctrl-C that nobody picks up interrupts the command.
+    private func sendRaw(_ bytes: [UInt8]) {
+        lock.lock()
+        let pipe = keyboardPipe
+        if let pipe, state.rawInputSent, !FileDescriptorIO.hasUnreadBytes(pipe) { state.rawInputRead = true }
+        state.rawInputSent = true
+        let turn = (state.commandTurn, state.rawTurn)
+        lock.unlock()
+        let isInterrupt = bytes.contains(0x03)
+        guard pipe != nil else {
+            if isInterrupt { interruptCommand() }
+            return
+        }
+        writeToCommandStdin(bytes)
+        guard isInterrupt else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + ShellSession.unreadInterruptDelay) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let ignored: Bool
+            if self.state.runningCommand != nil, turn == (self.state.commandTurn, self.state.rawTurn), let pipe = self.keyboardPipe {
+                // A command that has read keys before is only busy: vim must not lose its text to an
+                // impatient Ctrl-C.
+                ignored = FileDescriptorIO.hasUnreadBytes(pipe) && !self.state.rawInputRead
+            } else {
+                ignored = false
+            }
+            self.lock.unlock()
+            if ignored { self.interruptCommand() }
+        }
+    }
+
+    /// The read end of the pipe that carries the keyboard to the running command, if it has one.
+    /// Call with `lock` held.
+    private var keyboardPipe: Int32? {
+        guard let write = state.currentStdinWrite, write >= 0 else { return nil }
+        return state.stdinSinks.first { $0.value == write }?.key
+    }
+
+    /// Ctrl-C for a command that does not handle the key itself.
+    private func interruptCommand() {
+        lock.lock()
+        state.dropsUnreadInput = true
+        lock.unlock()
+        write("^C\r\n")
+        shell.interrupt()
+    }
+
+    /// Ctrl-C at a question. The command has read the key and leaves by itself, and is better not
+    /// disturbed on its way out. The rest of the line or script it was part of must not go on without
+    /// it, though, and if it turns out to stay, it is interrupted like any other command.
+    private func giveUpOnQuestion() {
+        lock.lock()
+        state.dropsUnreadInput = true
+        let turn = state.commandTurn
+        lock.unlock()
+        shell.interruptAfterCommand()
+        DispatchQueue.main.asyncAfter(deadline: .now() + ShellSession.questionExitDelay) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let stayed = self.state.commandTurn == turn && self.state.runningCommand != nil && !self.state.terminated
+            self.lock.unlock()
+            if stayed { self.interruptCommand() }
+        }
     }
 
     private func process(_ result: LineEditorOutput) {
@@ -780,21 +878,8 @@ public final class ShellSession: ShellHost {
             deliver(.cancelled)
             return
         }
-        if current.runningCommand != nil {
-            let routing: CommandInputRouting = current.forcedRaw ? .raw : executor.inputRouting()
-            if routing == .raw {
-                writeToCommandStdin([0x03])
-            } else if case .rawToDescriptor(let fd) = routing {
-                var copy: [UInt8] = [0x03]
-                FileDescriptorIO.writeAll(fd, &copy)
-            } else {
-                write("^C\r\n")
-                cooked.reset(echo: true)
-            }
-            shell.interrupt()
-            return
-        }
-        shell.interrupt()
+        // A running command gets the key where it reads its input, or a signal if it does not.
+        handleInput([0x03])
     }
 
     /// Ctrl-D: exits at an empty prompt, sends end of file to a running command.
@@ -811,16 +896,7 @@ public final class ShellSession: ShellHost {
             deliver(.eof)
             return
         }
-        if current.runningCommand != nil {
-            let routing: CommandInputRouting = current.forcedRaw ? .raw : executor.inputRouting()
-            switch routing {
-            case .raw: writeToCommandStdin([0x04])
-            case .rawToDescriptor(let fd):
-                var copy: [UInt8] = [0x04]
-                FileDescriptorIO.writeAll(fd, &copy)
-            case .cooked: handleInput([0x04])
-            }
-        }
+        if current.runningCommand != nil { handleInput([0x04]) }
     }
 
     /// Types `line` as if the user had entered it and runs it. Used by the Hosts screen (`ssh name`),
@@ -881,6 +957,11 @@ public final class ShellSession: ShellHost {
     public func setRawInput(_ enabled: Bool) {
         lock.lock()
         state.forcedRaw = enabled
+        if enabled {
+            state.rawTurn += 1
+            state.rawInputSent = false
+            state.rawInputRead = false
+        }
         var newMode: SessionInputMode? = nil
         if let command = state.runningCommand {
             newMode = enabled ? .raw(command: command.first ?? "") : .cooked(command: command.first ?? "")
@@ -964,10 +1045,12 @@ public final class ShellSession: ShellHost {
         if let write, state.currentStdinWrite == write {
             state.currentStdinWrite = state.stdinSinks.values.first(where: { $0 >= 0 })
         }
+        let drop = state.dropsUnreadInput
         lock.unlock()
         // Whatever the command left unread was typed ahead for the shell: keep it for the next prompt,
-        // the way a real tty's input queue survives the end of a foreground process.
-        let unread = ShellSession.drainWithoutBlocking(fd)
+        // the way a real tty's input queue survives the end of a foreground process. Ctrl-C empties
+        // the queue: a "yes" meant for a stuck ssh must not run as a command.
+        let unread = drop ? [] : ShellSession.drainWithoutBlocking(fd)
         FileDescriptorIO.closeQuietly(fd)
         if let write, write >= 0 { FileDescriptorIO.closeQuietly(write) }
         if !unread.isEmpty {
@@ -1011,7 +1094,13 @@ public final class ShellSession: ShellHost {
         let first = state.running.isEmpty
         state.running.append(argv)
         state.runningCommand = argv
-        if first { state.forcedRaw = false }
+        if first {
+            state.forcedRaw = false
+            state.commandTurn += 1
+            state.rawInputSent = false
+            state.rawInputRead = false
+            state.dropsUnreadInput = false
+        }
         if !state.forcedRaw { state.mode = .cooked(command: argv.first ?? "") }
         let mode = state.mode
         lock.unlock()
@@ -1019,6 +1108,7 @@ public final class ShellSession: ShellHost {
             guard let self else { return }
             if first {
                 self.cooked.reset(echo: true)
+                self.question.reset()
                 // The delegate hears about busy and idle, not about every pipeline stage.
                 self.delegate?.session(self, didStartCommand: argv)
             }
@@ -1228,5 +1318,75 @@ struct CookedLineBuffer {
     private func eraseEcho(count: Int) -> String {
         guard echoEnabled, count > 0 else { return "" }
         return String(repeating: "\u{8} \u{8}", count: count)
+    }
+}
+
+/// What is typed at a question a command asks on the terminal itself (`CommandInputRouting.question`).
+///
+/// ssh reads the answer byte by byte and is easily confused: an arrow key becomes part of the
+/// password, one backspace takes one byte off a character that may have several, and a backspace with
+/// nothing left to delete wipes the question off the screen. So the keys are boiled down to what an
+/// answer is made of before ssh sees them. ssh does the echoing, since only it knows a password from
+/// a yes.
+struct QuestionInput {
+    private var parser = KeyParser()
+    private var answer: [Character] = []
+
+    mutating func reset() {
+        parser = KeyParser()
+        answer = []
+    }
+
+    /// Returns the bytes to hand to the command for `bytes` from the keyboard.
+    mutating func feed(_ bytes: [UInt8]) -> [UInt8] {
+        var result: [UInt8] = []
+        for key in parser.feed(bytes) {
+            switch key {
+            case .character(let character):
+                type(character, into: &result)
+            case .paste(let text):
+                for character in text {
+                    if character == "\n" || character == "\r" || character == "\r\n" {
+                        end(with: 0x0a, into: &result)
+                    } else if !character.isControl() {
+                        type(character, into: &result)
+                    }
+                }
+            case .enter:
+                end(with: 0x0a, into: &result)
+            case .backspace, .control("h"):
+                erase(1, into: &result)
+            case .control("u"):
+                erase(answer.count, into: &result)
+            case .control("w"), .altBackspace:
+                let spaces = answer.reversed().prefix { $0.isWhitespace }.count
+                let word = answer.dropLast(spaces).reversed().prefix { !$0.isWhitespace }.count
+                erase(spaces + word, into: &result)
+            case .control("c"):
+                end(with: 0x03, into: &result)
+            case .control("d"):
+                end(with: 0x04, into: &result)
+            default:
+                break
+            }
+        }
+        return result
+    }
+
+    private mutating func type(_ character: Character, into result: inout [UInt8]) {
+        answer.append(character)
+        result.append(contentsOf: String(character).utf8)
+    }
+
+    private mutating func erase(_ count: Int, into result: inout [UInt8]) {
+        for character in answer.suffix(count) {
+            result.append(contentsOf: repeatElement(0x7f, count: String(character).utf8.count))
+        }
+        answer.removeLast(min(count, answer.count))
+    }
+
+    private mutating func end(with byte: UInt8, into result: inout [UInt8]) {
+        answer = []
+        result.append(byte)
     }
 }
