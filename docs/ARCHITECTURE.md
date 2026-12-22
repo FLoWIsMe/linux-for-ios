@@ -118,10 +118,11 @@ forwards them to `ShellSession.setRawInput`.
   `UITextInput` document behind the view has text before the caret, and SwiftTerm's document is a
   shadow of what the keyboard itself typed, empty after a completion, a history recall or a paste.
   The subclass mirrors the line being edited into that document (`ShellSession.editorLine`,
-  reported through `didChangeLine`) without sending anything to the shell, keeps placeholder room
-  in it while a command owns the screen so every press reaches the command, and times the
-  keyboard's auto-repeat with `DeleteKeyAccelerator` from TernCore so a long press switches from
-  characters to words at the prompt (`ShellSession.deleteWordBackward`).
+  reported through `didChangeLine`) without sending anything to the shell, and fills it with words
+  while a command owns the screen. So every press reaches the command, and a long press speeds up
+  from characters to words by itself, since the keyboard looks for the words in the document. Where
+  the keyboard only repeats the key, `DeleteKeyAccelerator` from TernCore times the repeats and
+  deletes the words (`ShellSession.deleteWordBackward` at the prompt, backspaces in a command).
 * Everything the user sees is themed through `Theme`: a light and a dark variant for the chrome
   plus a set of 16 ANSI colors, background, foreground and cursor color for the terminal.
 * Home is the Documents folder. `$HOME`, `~`, the Files app and the prompt's `~` all mean the

@@ -288,6 +288,27 @@ final class TernUITests: XCTestCase {
         waitForText("delete-held-ok")
     }
 
+    /// A long press goes from characters to words in a command as well, also on a line the keyboard
+    /// did not type, which it knows nothing about. By characters alone, five seconds take 46.
+    func testHoldingDeleteSpeedsUpInACommand() throws {
+        focusTerminal()
+        let deleteKey = app.keys["delete"]
+        guard deleteKey.waitForExistence(timeout: 5) else {
+            throw XCTSkip("Software keyboard did not appear (hardware keyboard connected?)")
+        }
+        app.typeText("for n in 1 2 3 4 5 6 7 8 9 10; do printf 'alpha beta gamma delta '; done > held.txt; vim held.txt; echo left-$((3+5))\n")
+        waitForText("All")
+        app.typeText("A")
+        waitForText("INSERT")
+        deleteKey.press(forDuration: 5)
+        app.buttons["Escape"].tap()
+        app.typeText(":wq\n")
+        // Vim keeps what is typed before it is gone.
+        waitForText("left-8")
+        app.typeText("test $(wc -c < held.txt) -lt 170 && echo fast-$((4+5)); rm held.txt\n")
+        waitForText("fast-9")
+    }
+
     /// One Tab on a folder fills in the slash and lists what is inside it.
     func testTabOnAFolderListsItsFiles() throws {
         let view = terminal()
